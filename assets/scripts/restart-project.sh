@@ -140,6 +140,52 @@ wait_for_container_healthchecks() {
     done
 }
 
+validate_compose_security() {
+    local compose_config
+
+    if ! compose_config=$(docker compose "${COMPOSE_ARGS[@]}" -p "$COMPOSE_PROJECT_NAME" config --format json); then
+        echo "ERROR! Unable to validate Docker Compose configuration for [$PROJECT_NAME] environment [$ENVIRONMENT]"
+        return 1
+    fi
+
+    if ! printf '%s\n' "$compose_config" | jq -e '
+        (
+            [.services[]? | select(
+                .build != null or
+                .privileged == true or
+                .network_mode == "host" or
+                .pid == "host" or
+                .ipc == "host" or
+                .uts == "host" or
+                .userns_mode == "host" or
+                .cgroupns == "host" or
+                ((.devices // []) | length > 0) or
+                ((.device_cgroup_rules // []) | length > 0) or
+                any(.volumes[]?; .type == "bind") or
+                ((.volumes_from // []) | length > 0) or
+                ((.cap_add // []) | length > 0) or
+                ((.security_opt // []) | length > 0) or
+                .runtime != null or
+                .deploy.privileged == true or
+                ((.deploy.cap_add // []) | length > 0) or
+                ((.deploy.resources.reservations.devices // []) | length > 0)
+            )] | length == 0
+        ) and
+        (
+            [.volumes[]? | select(
+                (.driver != null and .driver != "local") or
+                ((.driver_opts // {}) | length > 0)
+            )] | length == 0
+        ) and
+        ([.configs[]? | select(.file != null)] | length == 0) and
+        ([.secrets[]? | select(.file != null)] | length == 0)
+    ' >/dev/null; then
+        echo "ERROR! Docker Compose configuration for [$PROJECT_NAME] environment [$ENVIRONMENT] uses a disallowed host-level configuration"
+        echo "Remove local builds, host paths/configs/secrets, custom volumes, privileged mode, host namespaces, devices, added capabilities, security options, or runtime overrides"
+        return 1
+    fi
+}
+
 # Check if project name is present in project-whitelist.list
 ./verify-project.sh "$PROJECT_NAME"
 
@@ -214,6 +260,8 @@ if [ -f "$PROJECT_DOCKER_COMPOSE_PRODENV" ]; then
 else
     echo "No docker compose prodenv file for [$PROJECT_NAME] environment [$ENVIRONMENT]"
 fi
+
+validate_compose_security
 
 docker compose "${COMPOSE_ARGS[@]}" -p "$COMPOSE_PROJECT_NAME" pull
 docker compose "${COMPOSE_ARGS[@]}" -p "$COMPOSE_PROJECT_NAME" down

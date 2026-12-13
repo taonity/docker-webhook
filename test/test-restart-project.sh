@@ -49,8 +49,21 @@ cmd=$1
 shift
 
 case "$cmd" in
-  pull|create|cp|rm)
+  pull|rm)
     exit 0
+    ;;
+  create)
+    echo mock-container
+    ;;
+  cp)
+    destination=$2
+    mkdir -p "$destination/docker"
+    if [ "${MOCK_EXTRACT_SYMLINK:-0}" = "1" ]; then
+      rm -rf "$destination/docker"
+      ln -s "$(dirname "$destination")/outside" "$destination/docker"
+    else
+      echo "services: {}" > "$destination/docker/docker-compose.yml"
+    fi
     ;;
   logs)
     echo "mock logs for $1"
@@ -92,6 +105,16 @@ case "$cmd" in
     done
 
     case "$subcmd" in
+      config)
+        if [ "${MOCK_UNSAFE_COMPOSE:-0}" = "privileged" ]; then
+          echo '{"services":{"app":{"privileged":true}}}'
+        elif [ "${MOCK_UNSAFE_COMPOSE:-0}" = "bind" ]; then
+          echo '{"services":{"app":{"volumes":[{"type":"bind","source":"/host","target":"/host"}]}}}'
+        else
+          echo '{"services":{"app":{"image":"example/app:latest"}}}'
+        fi
+        exit 0
+        ;;
       pull|down|up)
         exit 0
         ;;
@@ -119,6 +142,15 @@ case "$cmd" in
 esac
 EOF
 
+cat > "$MOCK_BIN/jq" <<'EOF'
+#!/bin/bash
+cat >/dev/null
+if [ "${MOCK_UNSAFE_COMPOSE:-0}" != "0" ]; then
+  exit 1
+fi
+echo true
+EOF
+
 cat > "$MOCK_BIN/chown" <<'EOF'
 #!/bin/bash
 exit 0
@@ -128,10 +160,37 @@ chmod +x \
   "$SCRIPT_DIR/restart-project.sh" \
   "$SCRIPT_DIR/verify-project.sh" \
   "$SCRIPT_DIR/extract-file.sh" \
+  "$MOCK_BIN/jq" \
   "$MOCK_BIN/docker" \
   "$MOCK_BIN/chown"
 
 printf 'project\n' > "$SHARED_DIR/configs/project-whitelist.list"
+sed 's/\r$//' "$REPO_ROOT/assets/scripts/extract-file.sh" > "$TMP_ROOT/extract-file.sh"
+
+run_extract_file() {
+  local expected_exit=$1
+  shift
+
+  set +e
+  env PATH="$MOCK_BIN:$PATH" "$@" bash "$TMP_ROOT/extract-file.sh" \
+    example/image docker "$TMP_ROOT/extraction"
+  local status=$?
+  set -e
+
+  if [ "$status" -ne "$expected_exit" ]; then
+    echo "Expected extraction exit code $expected_exit, got $status" >&2
+    exit 1
+  fi
+}
+
+mkdir -p "$TMP_ROOT/outside"
+run_extract_file 0
+if [ ! -f "$TMP_ROOT/extraction/docker/docker-compose.yml" ]; then
+  echo "Expected extracted Docker Compose file" >&2
+  exit 1
+fi
+rm -rf "$TMP_ROOT/extraction"
+run_extract_file 1 MOCK_EXTRACT_SYMLINK=1
 
 run_restart_project() {
   local expected_exit=$1
@@ -163,10 +222,12 @@ run_restart_project 1 env DEPLOY_HEALTHCHECK_TIMEOUT=5 MOCK_CONTAINER_STATUS=exi
 run_restart_project 1 env DEPLOY_HEALTHCHECK_TIMEOUT=5 MOCK_CONTAINER_STATUS=running MOCK_HEALTH_STATUS=unhealthy
 run_restart_project 1 env DEPLOY_HEALTHCHECK_TIMEOUT=1 MOCK_CONTAINER_STATUS=running MOCK_HEALTH_STATUS=starting
 run_restart_project 1 env DEPLOY_HEALTHCHECK_TIMEOUT=5 MOCK_NO_CONTAINERS=1
+run_restart_project 1 env MOCK_UNSAFE_COMPOSE=privileged
+run_restart_project 1 env MOCK_UNSAFE_COMPOSE=bind
 
 : > "$DOCKER_LOG"
 run_restart_project 0 env MOCK_INCLUDE_PRODENV=1 MOCK_DOCKER_LOG="$DOCKER_LOG"
-if [ "$(grep -c -- "-f $WEBHOOK_ROOT/cache/project-stage/docker-compose.prodenv.yml" "$DOCKER_LOG")" -ne 3 ]; then
+if [ "$(grep -c -- "-f $WEBHOOK_ROOT/cache/project-stage/docker-compose.prodenv.yml" "$DOCKER_LOG")" -ne 4 ]; then
   echo "Expected docker-compose.prodenv.yml in all deployment compose commands" >&2
   exit 1
 fi
