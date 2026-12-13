@@ -148,40 +148,32 @@ validate_compose_security() {
         return 1
     fi
 
-    if ! printf '%s\n' "$compose_config" | jq -e '
-        (
-            [.services[]? | select(
-                .build != null or
-                .privileged == true or
-                .network_mode == "host" or
-                .pid == "host" or
-                .ipc == "host" or
-                .uts == "host" or
-                .userns_mode == "host" or
-                .cgroupns == "host" or
-                ((.devices // []) | length > 0) or
-                ((.device_cgroup_rules // []) | length > 0) or
-                any(.volumes[]?; .type == "bind") or
-                ((.volumes_from // []) | length > 0) or
-                ((.cap_add // []) | length > 0) or
-                ((.security_opt // []) | length > 0) or
-                .runtime != null or
-                .deploy.privileged == true or
-                ((.deploy.cap_add // []) | length > 0) or
-                ((.deploy.resources.reservations.devices // []) | length > 0)
-            )] | length == 0
-        ) and
-        (
-            [.volumes[]? | select(
-                (.driver != null and .driver != "local") or
-                ((.driver_opts // {}) | length > 0)
-            )] | length == 0
-        ) and
-        ([.configs[]? | select(.file != null)] | length == 0) and
-        ([.secrets[]? | select(.file != null)] | length == 0)
-    ' >/dev/null; then
-        echo "ERROR! Docker Compose configuration for [$PROJECT_NAME] environment [$ENVIRONMENT] uses a disallowed host-level configuration"
-        echo "Remove local builds, host paths/configs/secrets, custom volumes, privileged mode, host namespaces, devices, added capabilities, security options, or runtime overrides"
+    local violations
+    violations=$(printf '%s\n' "$compose_config" | jq -r --arg root "$PROJECT_CACHE_PATH" '
+        (.services // {} | to_entries[] | .key as $n | .value as $s | (
+            (if $s.build != null then "service \($n): local build" else empty end),
+            (if $s.privileged == true or $s.deploy.privileged == true then "service \($n): privileged mode" else empty end),
+            (if $s.network_mode == "host" then "service \($n): network_mode host" else empty end),
+            (if $s.pid == "host" then "service \($n): pid host" else empty end),
+            (if $s.ipc == "host" then "service \($n): ipc host" else empty end),
+            (if $s.uts == "host" then "service \($n): uts host" else empty end),
+            (if $s.userns_mode == "host" then "service \($n): userns_mode host" else empty end),
+            (if $s.cgroupns == "host" then "service \($n): cgroupns host" else empty end),
+            (if (($s.devices // []) | length) > 0 or (($s.device_cgroup_rules // []) | length) > 0 or (($s.deploy.resources.reservations.devices // []) | length) > 0 then "service \($n): device access" else empty end),
+            ($s.volumes[]? | select(.type == "bind") | select((.source | startswith($root + "/") | not) or (.source | test("(^|/)\\.\\.(/|$)"))) | "service \($n): host bind mount outside project directory \(.source)"),
+            (if (($s.volumes_from // []) | length) > 0 then "service \($n): volumes_from" else empty end),
+            (if (($s.cap_add // []) | length) > 0 or (($s.deploy.cap_add // []) | length) > 0 then "service \($n): added capabilities" else empty end),
+            (if (($s.security_opt // []) | length) > 0 then "service \($n): security_opt" else empty end),
+            (if $s.runtime != null then "service \($n): runtime override" else empty end)
+        )),
+        (.volumes // {} | to_entries[] | select((.value.driver != null and .value.driver != "local") or ((.value.driver_opts // {}) | length) > 0) | "volume \(.key): custom driver or driver_opts"),
+        (.configs // {} | to_entries[] | select(.value.file != null) | "config \(.key): file-backed"),
+        (.secrets // {} | to_entries[] | select(.value.file != null) | "secret \(.key): file-backed")
+    ')
+
+    if [ -n "$violations" ]; then
+        echo "ERROR! Docker Compose configuration for [$PROJECT_NAME] environment [$ENVIRONMENT] uses a disallowed host-level configuration:"
+        printf '%s\n' "$violations" | sed 's/^/  - /'
         return 1
     fi
 }

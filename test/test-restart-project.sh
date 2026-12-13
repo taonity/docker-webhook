@@ -146,9 +146,8 @@ cat > "$MOCK_BIN/jq" <<'EOF'
 #!/bin/bash
 cat >/dev/null
 if [ "${MOCK_UNSAFE_COMPOSE:-0}" != "0" ]; then
-  exit 1
+  echo "service app: mock violation"
 fi
-echo true
 EOF
 
 cat > "$MOCK_BIN/chown" <<'EOF'
