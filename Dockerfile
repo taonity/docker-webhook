@@ -1,6 +1,6 @@
 FROM thecatlady/webhook:2.8.2 AS webhook
 
-FROM alpine:3.24
+FROM alpine:3.25
 WORKDIR     /etc/webhook
 COPY --from=webhook /usr/local/bin/webhook /usr/local/bin/webhook
 COPY assets /etc/webhook/assets
